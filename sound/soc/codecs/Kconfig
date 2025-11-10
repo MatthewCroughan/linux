@@ -287,7 +287,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_TAS6424
 	imply SND_SOC_TAS675X
 	imply SND_SOC_TDA7419
-	imply SND_SOC_TFA9865
+	imply SND_SOC_TFA98XX
 	imply SND_SOC_TFA9879
 	imply SND_SOC_TFA989X
 	imply SND_SOC_TLV320ADC3XXX
@@ -2347,18 +2347,15 @@ config SND_SOC_TDA7419
 	depends on I2C
 	select REGMAP_I2C
 
-config SND_SOC_TFA9865
-	tristate "NXP/Goodix TFA9865 amplifier"
+config SND_SOC_TFA98XX
+	tristate "NXP/Goodix TFA98XX smart amplifier"
 	depends on I2C
 	select REGMAP_I2C
 	help
-	  Enable support for the NXP (now Goodix) TFA9865 mono class-D
-	  speaker amplifier with boost converter. The amplifier has no DSP,
-	  speaker protection is left to the host. The driver supports the
-	  B0 revision of the chip with 32-bit I2S slots.
-
-	  To compile this driver as a module, choose M here: the module
-	  will be called snd-soc-tfa9865.
+	  Enable support for the NXP/Goodix TFA98XX family of smart speaker
+	  amplifiers (TFA9872, TFA9873, TFA9874, TFA9875, TFA9878, TFA9888,
+	  TFA9894, TFA9912). The driver loads a vendor-provided container
+	  firmware file (tfa98xx.cnt) to configure the on-chip DSP.
 
 config SND_SOC_TFA9879
 	tristate "NXP Semiconductors TFA9879 amplifier"
