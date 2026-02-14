@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * STMicroelectronics FTS Touchscreen device driver
+/* STMicroelectronics FTS Touchscreen device driver
  *
  * Copyright 2017 Samsung Electronics Co., Ltd.
  * Copyright 2017 Andi Shyti <andi@etezian.org>
@@ -146,6 +145,7 @@ struct stmfts_data {
 	bool use_key;
 	bool led_status;
 	bool hover_enabled;
+	bool stylus_enabled;
 	bool running;
 };
 
@@ -293,16 +293,13 @@ static void stmfts5_report_contact_event(struct stmfts_data *sdata,
 	int distance = 0;
 	unsigned int tool;
 
-	if (touch_id >= STMFTS_MAX_FINGERS) {
-		dev_warn(&sdata->client->dev,
-			 "invalid slot ID %u\n", touch_id);
-		return;
-	}
-
 	switch (touch_type) {
 	case STMFTS_TOUCH_TYPE_STYLUS:
-		tool = MT_TOOL_PEN;
-		break;
+		if (sdata->stylus_enabled) {
+			tool = MT_TOOL_PEN;
+			break;
+		}
+		fallthrough; /* Report as finger if stylus not enabled */
 
 	case STMFTS_TOUCH_TYPE_FINGER:
 	case STMFTS_TOUCH_TYPE_GLOVE:
@@ -343,7 +340,8 @@ static void stmfts5_report_contact_event(struct stmfts_data *sdata,
 	input_mt_slot(sdata->input, touch_id);
 	input_mt_report_slot_state(sdata->input, tool, true);
 
-	touchscreen_report_pos(sdata->input, &sdata->prop, x, y, true);
+	input_report_abs(sdata->input, ABS_MT_POSITION_X, x);
+	input_report_abs(sdata->input, ABS_MT_POSITION_Y, y);
 	input_report_abs(sdata->input, ABS_MT_TOUCH_MAJOR, maj);
 	input_report_abs(sdata->input, ABS_MT_TOUCH_MINOR, min);
 	input_report_abs(sdata->input, ABS_MT_PRESSURE, area);
@@ -353,14 +351,8 @@ static void stmfts5_report_contact_event(struct stmfts_data *sdata,
 static void stmfts5_report_contact_release(struct stmfts_data *sdata,
 					   const u8 event[])
 {
-	/* format: touch ID is in high 4 bits of event[1] */
+	/* FTM5 format: touch ID is in high 4 bits of event[1] */
 	u8 touch_id = (event[1] & STMFTS_MASK_TOUCH_ID) >> 4;
-
-	if (touch_id >= STMFTS_MAX_FINGERS) {
-		dev_warn(&sdata->client->dev,
-			 "invalid slot ID %u\n", touch_id);
-		return;
-	}
 
 	input_mt_slot(sdata->input, touch_id);
 	input_mt_report_slot_inactive(sdata->input);
@@ -465,19 +457,19 @@ static void stmfts5_parse_events(struct stmfts_data *sdata)
 		u8 *event = &sdata->data[i * STMFTS_EVENT_SIZE];
 
 		switch (event[0]) {
-		case STMFTS_EV_NO_EVENT:
-			goto sync;
-
 		case STMFTS5_EV_CONTROLLER_READY:
 			complete(&sdata->cmd_done);
-			continue;
+			fallthrough;
+
+		case STMFTS_EV_NO_EVENT:
+			goto sync;
 		}
 
 		switch (event[0] & STMFTS5_MASK_EVENT_ID) {
 		case STMFTS5_EV_STATUS_UPDATE:
 		case STMFTS5_EV_USER_REPORT:
 		case STMFTS5_EV_DEBUG:
-			continue;
+			goto sync;
 
 		case STMFTS5_EV_MULTI_TOUCH_ENTER:
 		case STMFTS5_EV_MULTI_TOUCH_MOTION:
@@ -490,7 +482,7 @@ static void stmfts5_parse_events(struct stmfts_data *sdata)
 
 		case STMFTS5_EV_ERROR:
 			dev_warn(&sdata->client->dev,
-				 "error code: 0x%02x%02x%02x%02x%02x%02x\n",
+				 "error code: 0x%x%x%x%x%x%x",
 				 event[6], event[5], event[4],
 				 event[3], event[2], event[1]);
 			break;
@@ -568,6 +560,35 @@ static int stmfts5_set_scan(struct stmfts_data *sdata, bool enable)
 	return 0;
 }
 
+static int stmfts_input_open(struct input_dev *dev)
+>>>>>>> 4bcd8e8f55 (Input: stmfts - support FTS5)
+{
+	return i2c_smbus_write_byte(sdata->client,
+				    enable ? STMFTS_MS_MT_SENSE_ON :
+					     STMFTS_MS_MT_SENSE_OFF);
+}
+
+static int stmfts_set_hover(struct stmfts_data *sdata, bool enable)
+{
+	return i2c_smbus_write_byte(sdata->client,
+				    enable ? STMFTS_SS_HOVER_SENSE_ON :
+					     STMFTS_SS_HOVER_SENSE_OFF);
+}
+
+static int stmfts5_set_scan(struct stmfts_data *sdata, bool enable)
+{
+	u8 scan_mode_cmd[3] = { STMFTS5_SET_SCAN_MODE, STMFTS5_SCAN_MODE_ACTIVE,
+				enable ? STMFTS5_SCAN_ACTIVE_MULTI_TOUCH : 0 };
+	int err;
+
+	err = i2c_master_send(sdata->client, scan_mode_cmd,
+			      sizeof(scan_mode_cmd));
+	if (err != sizeof(scan_mode_cmd))
+		return err < 0 ? err : -EIO;
+
+	return 0;
+}
+
 static int stmfts_start_scan(struct stmfts_data *sdata)
 {
 	int err;
@@ -575,6 +596,12 @@ static int stmfts_start_scan(struct stmfts_data *sdata)
 	err = sdata->ops->set_scan(sdata, true);
 	if (err)
 		return err;
+
+	err = sdata->ops->set_scan(sdata, true);
+	if (err) {
+		pm_runtime_put_sync(&sdata->client->dev);
+		return err;
+	}
 
 	scoped_guard(mutex, &sdata->mutex) {
 		sdata->running = true;
@@ -866,10 +893,6 @@ static int stmfts_power_on(struct stmfts_data *sdata)
 		msleep(50);
 	}
 
-	err = stmfts_read_system_info(sdata);
-	if (err)
-		goto err_disable_irq;
-
 	err = sdata->ops->configure(sdata);
 	if (err)
 		goto err_disable_irq;
@@ -941,17 +964,18 @@ static int stmfts5_setup_input(struct stmfts_data *sdata)
 							  GPIOD_OUT_HIGH);
 	if (IS_ERR(sdata->mode_switch_gpio))
 		return dev_err_probe(dev, PTR_ERR(sdata->mode_switch_gpio),
-				     "Failed to get GPIO 'mode-switch'\n");
+				     "Failed to get GPIO 'switch'\n");
 
 	/* Set resolution for accurate calibration */
-	if (!input_abs_get_res(sdata->input, ABS_MT_POSITION_X))
+	if (!input_abs_get_res(sdata->input, ABS_MT_POSITION_X)) {
 		input_abs_set_res(sdata->input, ABS_MT_POSITION_X, 10);
-	if (!input_abs_get_res(sdata->input, ABS_MT_POSITION_Y))
 		input_abs_set_res(sdata->input, ABS_MT_POSITION_Y, 10);
+	}
 
 	input_set_abs_params(sdata->input, ABS_MT_DISTANCE, 0, 255, 0, 0);
-	input_set_abs_params(sdata->input, ABS_MT_TOOL_TYPE, 0,
-			     MT_TOOL_PALM, 0, 0);
+
+	/* Enable stylus support if requested */
+	sdata->stylus_enabled = device_property_read_bool(dev, "stylus-enabled");
 
 	return input_mt_init_slots(sdata->input, STMFTS_MAX_FINGERS,
 				   INPUT_MT_DIRECT);
@@ -1003,8 +1027,6 @@ static int stmfts_probe(struct i2c_client *client)
 	init_completion(&sdata->cmd_done);
 
 	sdata->ops = i2c_get_match_data(client);
-	if (!sdata->ops)
-		return -EINVAL;
 
 	err = devm_regulator_bulk_get_const(dev,
 					    ARRAY_SIZE(stmfts_supplies),
