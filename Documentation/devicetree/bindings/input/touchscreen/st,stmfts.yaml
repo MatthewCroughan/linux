@@ -60,8 +60,7 @@ allOf:
       not:
         properties:
           compatible:
-            contains:
-              const: st,stmfts5
+            const: st,stmfts5
     then:
       properties:
         mode-switch-gpios: false
