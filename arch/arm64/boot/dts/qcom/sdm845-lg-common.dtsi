@@ -577,6 +577,7 @@
 	bias-disable;
 };
 
+
 &qup_uart9_rx {
 	drive-strength = <2>;
 	bias-pull-up;
@@ -630,9 +631,9 @@
 	};
 
 	nfc_default: nfc-default-state {
-		pins = "gpio12", "gpio62", "gpio63", "gpio116";
+		pins = "gpio12", "gpio62", "gpio63";
 		function = "gpio";
-		drive-strength = <2>;
+		drive-strength = <6>;
 		bias-pull-up;
 	};
 };
