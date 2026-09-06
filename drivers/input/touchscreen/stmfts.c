@@ -785,6 +785,22 @@ static int stmfts_read_system_info(struct stmfts_data *sdata)
 	return 0;
 }
 
+static int stmfts_reset(struct stmfts_data *sdata)
+{
+	gpiod_set_value_cansleep(sdata->reset_gpio, 1);
+	msleep(20);
+
+	reinit_completion(&sdata->cmd_done);
+	gpiod_set_value_cansleep(sdata->reset_gpio, 0);
+	enable_irq(sdata->client->irq);
+
+	if (!wait_for_completion_timeout(&sdata->cmd_done,
+					 msecs_to_jiffies(STMFTS_RESET_TIMEOUT_MS)))
+		return -ETIMEDOUT;
+
+	return 0;
+}
+
 static int stmfts_configure(struct stmfts_data *sdata)
 {
 	int err;
@@ -839,38 +855,20 @@ static int stmfts_power_on(struct stmfts_data *sdata)
 	reinit_completion(&sdata->cmd_done);
 
 	if (sdata->reset_gpio) {
-		/*
-		 * The datasheet does not specify the power on time, but
-		 * considering that the reset time is < 10ms, sleep for 20ms
-		 * to be sure before releasing reset line.
-		 */
-		msleep(20);
-		gpiod_set_value_cansleep(sdata->reset_gpio, 0);
-
-		timeout = STMFTS_RESET_TIMEOUT_MS;
-	} else {
-		/*
-		 * We do not know the real controller state (was it powered
-		 * off or reset). Let's hope that this is enough time to
-		 * initialize.
-		 */
-		timeout = 70;
-	}
-
-	enable_irq(sdata->client->irq);
-
-	if (!wait_for_completion_timeout(&sdata->cmd_done,
-					 msecs_to_jiffies(timeout))) {
-		if (sdata->reset_gpio) {
-			dev_err(&sdata->client->dev, "controller not ready after reset\n");
-			err = -ETIMEDOUT;
+		err = stmfts_reset(sdata);
+		if (err) {
+			dev_err(&sdata->client->dev,
+				"controller not ready after reset: %d\n", err);
 			goto err_disable_irq;
 		}
-		/*
-		 * If we did not reset the controller ourselves continue
-		 * even if we did not receive "ready" message.
-		 */
+	} else {
+		enable_irq(sdata->client->irq);
+		msleep(50);
 	}
+
+	err = stmfts_read_system_info(sdata);
+	if (err)
+		goto err_disable_irq;
 
 	err = sdata->ops->configure(sdata);
 	if (err)
