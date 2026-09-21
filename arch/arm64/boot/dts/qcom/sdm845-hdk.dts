@@ -5,9 +5,16 @@
 
 /dts-v1/;
 
+#include <dt-bindings/arm/qcom,ids.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/usb/pd.h>
+
 #include "sdm845.dtsi"
 #include "pm8005.dtsi"
 #include "pm8998.dtsi"
@@ -87,6 +94,8 @@
 		vin-supply = <&vph_pwr>;
 	};
 
+	vreg_pcie0_3v3:
+	vreg_pcie1_3v3:
 	vreg_sys_bob_3p3: regulator-sys-bob {
 		compatible = "regulator-fixed";
 		regulator-name = "sys_bob";
@@ -317,6 +326,8 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		vdda_hp_pcie_1p2:
+		vdda_pcie_1p2:
 		vreg_l26a_1p2: ldo26 {
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
@@ -517,12 +528,18 @@
 };
 
 &pcie0 {
-	perst-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+	status = "okay";
+	vddpe-3v3-supply = <&vreg_pcie0_3v3>; 
 
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
+	
+	vdda-supply = <&vreg_l26a_1p2>; 
+};
 
-	status = "okay";
+&pcie0_port0 {
+	reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+	wake-gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
 };
 
 &pcie0_phy {
@@ -546,6 +563,47 @@
 	vdda-pll-supply = <&vreg_l26a_1p2>;
 
 	status = "okay";
+};
+
+&pmi8998_charger {
+	status = "okay";
+};
+
+&pmi8998_typec {
+	status = "okay";
+
+	vdd-pdphy-supply = <&vreg_l24a_3p075>;
+
+	connector {
+		compatible = "usb-c-connector";
+
+		/*
+		* Sink only for now, as the PMI8998 charger doesn't provide
+		* the VBUS output yet. Switch to the dual power role with
+		* source PDOs, try-power-role and vbus-supply once it is
+		* supported.
+		*/
+		power-role = "sink";
+		data-role = "dual";
+		self-powered;
+
+		sink-pdos = <PDO_FIXED(5000, 3000,
+	                      PDO_FIXED_USB_COMM |
+			      PDO_FIXED_DATA_SWAP)>;
+		op-sink-microwatt = <15000000>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				pmi8998_hs_in: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+		};
+	};
 };
 
 &pm8998_gpios {
@@ -756,7 +814,12 @@
 
 &usb_1_dwc3 {
 	/* Until PMI8998 supports OTG */
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	usb-role-switch;
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&pmi8998_hs_in>;
 };
 
 &usb_1_hsphy {

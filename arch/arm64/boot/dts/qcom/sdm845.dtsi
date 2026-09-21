@@ -2445,7 +2445,6 @@
 				bus-range = <0x01 0xff>;
 
 				phys = <&pcie0_phy>;
-
 				#address-cells = <3>;
 				#size-cells = <2>;
 				ranges;
@@ -2574,7 +2573,6 @@
 				bus-range = <0x01 0xff>;
 
 				phys = <&pcie1_phy>;
-
 				#address-cells = <3>;
 				#size-cells = <2>;
 				ranges;
