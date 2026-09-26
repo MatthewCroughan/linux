@@ -277,6 +277,8 @@
 			regulator-min-microvolt = <2856000>;
 			regulator-max-microvolt = <3104000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;	// to see if this will help with the sensors
+			regulator-always-on;
 		};
 
 		vreg_l20a_2p95: ldo20 {
@@ -374,9 +376,16 @@
 };
 
 &cdsp_pas {
+	status = "okay";
+	
 	firmware-name = "qcom/sdm845/cdsp.mbn";
 
-	status = "okay";
+	glink-edge {
+		fastrpc {
+			memory-region = <&fastrpc_mem>; 
+			qcom,assign-all-mem;
+		};
+	};
 };
 
 &gcc {
@@ -614,6 +623,7 @@
 
 &slpi_pas {
 	firmware-name = "qcom/sdm845/Qualcomm/SDM845-HDK/slpi.mbn";
+	px-supply = <&vreg_l19a_3p0>;
 
 	status = "okay";
 };
