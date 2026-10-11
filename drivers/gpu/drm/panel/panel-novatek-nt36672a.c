@@ -575,39 +575,6 @@ static const struct nt36672a_panel_desc tianmaplus_e7t_tulip_panel_desc = {
 	.send_deinit_cmds = lavender_tulip_deinit_cmds,
 };
 
-static const struct drm_display_mode tianma_jasmine_panel_default_mode = {
-	.clock		= (1080 + 96 + 4 + 56) * (2160 + 4 + 2 + 33) * 60 / 1000,
-
-	.hdisplay	= 1080,
-	.hsync_start	= 1080 + 96,
-	.hsync_end	= 1080 + 96 + 4,
-	.htotal		= 1080 + 96 + 4 + 56,
-
-	.vdisplay	= 2160,
-	.vsync_start	= 2160 + 4,
-	.vsync_end	= 2160 + 4 + 2,
-	.vtotal		= 2160 + 4 + 2 + 33,
-
-	.width_mm = 68,
-	.height_mm = 136,
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-};
-
-static const struct nt36672a_panel_desc tianma_jasmine_panel_desc = {
-	.display_mode = &tianma_jasmine_panel_default_mode,
-
-	.width_mm = 68,
-	.height_mm = 136,
-
-	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			MIPI_DSI_CLOCK_NON_CONTINUOUS,
-	.format = MIPI_DSI_FMT_RGB888,
-	.lanes = 4,
-	.send_init_cmds = tianma_jasmine_init_cmds,
-	/* jasmine panel uses the same deinit sequence as lavender/tulip */
-	.send_deinit_cmds = lavender_tulip_deinit_cmds,
-};
-
 static int nt36672a_panel_add(struct nt36672a_panel *pinfo)
 {
 	struct device *dev = &pinfo->link->dev;
@@ -676,8 +643,8 @@ static void nt36672a_panel_remove(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id panel_nt36672a_match[] = {
+	{ .compatible = "shenchao,fhdplus-video", .data = &shenchao_lavender_panel_desc },
 	{ .compatible = "tianma,fhd-video", .data = &tianma_fhd_video_panel_desc },
-	{ .compatible = "tianma,tl060fvxs16-00", .data = &tianma_jasmine_panel_desc },
 	{ .compatible = "tianma,tl063fvmc43-02", .data = &tianmaplus_e7t_tulip_panel_desc },
 	{ .compatible = "tianma,tl063fvmca01-00", .data = &tianma_lavender_panel_desc },
 	{ },
