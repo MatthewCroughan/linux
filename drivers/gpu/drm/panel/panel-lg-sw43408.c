@@ -251,6 +251,11 @@ static int sw43408_prepare(struct drm_panel *panel)
 		goto poweroff;
 
 	return 0;
+
+poweroff:
+	gpiod_set_value(ctx->reset_gpio, 1);
+	regulator_bulk_disable(ARRAY_SIZE(sw43408_supplies), ctx->supplies);
+	return ret;
 }
 
 static const struct drm_display_mode lh546wf1_ed01_mode = {
