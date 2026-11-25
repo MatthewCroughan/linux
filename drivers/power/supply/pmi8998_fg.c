@@ -38,27 +38,6 @@
 #define MEM_IF_DMA_STS			0x470
 #define MEM_IF_DMA_CTL			0x471
 
-/* MEM_IF_DMA_STS */
-#define DMA_WRITE_ERROR_BIT		BIT(1)
-#define DMA_READ_ERROR_BIT		BIT(2)
-
-/* MEM_IF_DMA_CTL */
-#define DMA_CLEAR_LOG_BIT		BIT(0)
-
-#define IACS_ERR_BIT			BIT(0)
-#define XCT_ERR_BIT			BIT(1)
-#define DATA_RD_ERR_BIT			BIT(3)
-#define DATA_WR_ERR_BIT			BIT(4)
-#define ADDR_BURST_WRAP_BIT		BIT(5)
-#define ADDR_RNG_ERR_BIT		BIT(6)
-#define ADDR_SRC_ERR_BIT		BIT(7)
-#define IMA_EXP_BITS	(IACS_ERR_BIT | XCT_TYPE_ERR_BIT | DATA_RD_ERR_BIT | \
-			 DATA_WR_ERR_BIT | ADDR_BURST_WRAP_BIT | ADDR_STABLE_ERR_BIT)
-
-#define WRITE_SEC_ACCESS_OFFSET		0xd0
-#define WRITE_SEC_ACCESS_VALUE		0xa5
-#define PERIPHERAL_MASK			0xff
-
 #define BATT_TEMP_LSB_MASK		GENMASK(7, 0)
 #define BATT_TEMP_MSB_MASK		GENMASK(2, 0)
 
@@ -70,11 +49,8 @@ struct pmi8998_fg_chip {
 
 	struct power_supply *batt_psy;
 	struct power_supply *chg_psy;
-	/* ensure secure access registers writes */
-	spinlock_t secure_access_lock;
 	int status;
 	struct delayed_work status_changed_work;
-
 };
 
 /*
@@ -84,104 +60,76 @@ struct pmi8998_fg_chip {
 /**
  * pmi8998_fg_read() - Read multiple registers with regmap_bulk_read
  *
- * @chip: Pointer to chip
- * @val: Pointer to read values into
- * @addr: Address to read from
- * @len: Number of registers (bytes) to read
- * Return:
- * %0 - OK
- * %-EINVAL - invalid argument
+ * @@param chip: Pointer to chip
+ * @param val: Pointer to read values into
+ * @param addr: Address to read from
+ * @param len: Number of registers (bytes) to read
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_read(struct pmi8998_fg_chip *chip, u8 *val, u16 addr, int len)
 {
-	u16 base = chip->base + addr;
-
-	if (base & ~PERIPHERAL_MASK == 0)
+	if (((chip->base + addr) & 0xff00) == 0)
 		return -EINVAL;
 
-	return regmap_bulk_read(chip->regmap, base, val, len);
+	dev_vdbg(chip->dev, "%s: Reading 0x%x bytes from 0x%x", __func__, len, addr);
+
+	return regmap_bulk_read(chip->regmap, chip->base + addr, val, len);
 }
 
 /**
- * pmi8998_fg_write() - Write multiple registers with regmap_bulk_write
+ * @brief pmi8998_fg_write() - Write multiple registers with regmap_bulk_write
  *
- * @chip: Pointer to chip
- * @val: Pointer to write values from
- * @addr: Address to write to
- * @len: Number of registers (bytes) to write
- * Return:
- * %0 - OK
- * %-EINVAL - invalid argument
+ * @param chip Pointer to chip
+ * @param val Pointer to write values from
+ * @param addr Address to write to
+ * @param len Number of registers (bytes) to write
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_write(struct pmi8998_fg_chip *chip, u8 *val, u16 addr, int len)
 {
-	bool secure_access = (addr & PERIPHERAL_MASK) > WRITE_SEC_ACCESS_OFFSET;
-	u16 base = (chip->base + addr);
-	u8 secure_addr_val = WRITE_SEC_ACCESS_VALUE;
-	unsigned long flags;
+	bool sec_access = (addr & 0xff) > 0xd0;
+	u8 sec_addr_val = 0xa5;
 	int ret;
 
-	if (base & ~PERIPHERAL_MASK == 0)
+	if (((chip->base + addr) & 0xff00) == 0)
 		return -EINVAL;
 
-	if (secure_access) {
-		spin_lock_irqsave(&chip->secure_access_lock, flags);
+	dev_vdbg(chip->dev, "%s: Writing 0x%x to 0x%x", __func__, *val, addr);
+
+	if (sec_access) {
 		ret = regmap_bulk_write(chip->regmap,
-					base & ~PERIPHERAL_MASK |
-					WRITE_SEC_ACCESS_OFFSET,
-					&secure_addr_val, 1);
+					((chip->base + addr) & 0xff00) | 0xd0,
+				&sec_addr_val, 1);
 		if (ret)
-			goto out;
+			return ret;
 	}
 
-	ret = regmap_bulk_write(chip->regmap, base, val, len);
-
-out:
-	if (secure_access)
-		spin_unlock_irqrestore(&chip->secure_access_lock, flags);
-
-	return ret;
+	return regmap_bulk_write(chip->regmap, chip->base + addr, val, len);
 }
 
 /**
- * pmi8998_fg_update() - Update register
+ * @brief pmi8998_fg_masked_write() - like pmi8998_fg_write but applies
+ * a mask first.
  *
- * @chip: Pointer to chip
- * @val: Pointer to write values from
- * @addr: Address to write to
- * @mask: Mask which has to be applied
- *
- * Return:
- * %0 - OK
+ * @param chip Pointer to chip
+ * @param val Pointer to write values from
+ * @param addr Address to write to
+ * @param len Number of registers (bytes) to write
+ * @return int 0 on success, negative errno on error
  */
-static int pmi8998_fg_update(struct pmi8998_fg_chip *chip, u16 addr, u8 mask, u8 val)
+static int pmi8998_fg_masked_write(struct pmi8998_fg_chip *chip, u16 addr, u8 mask, u8 val)
 {
-	bool secure_access = (addr & PERIPHERAL_MASK) > WRITE_SEC_ACCESS_OFFSET;
-	u16 base = chip->base + addr;
-	u8 secure_addr_val = WRITE_SEC_ACCESS_VALUE;
-	unsigned long flags;
+	u8 reg;
 	int ret;
 
-	if (base & ~PERIPHERAL_MASK == 0)
-		return -EINVAL;
+	ret = pmi8998_fg_read(chip, &reg, addr, 1);
+	if (ret)
+		return ret;
 
-	if (secure_access) {
-		spin_lock_irqsave(&chip->secure_access_lock, flags);
-		ret = regmap_bulk_write(chip->regmap,
-					base & ~PERIPHERAL_MASK |
-					WRITE_SEC_ACCESS_OFFSET,
-					&secure_addr_val, 1);
-		if (ret)
-			goto out;
-	}
+	reg &= ~mask;
+	reg |= val & mask;
 
-	ret = regmap_update_bits(chip->regmap, base, mask, val);
-
-out:
-	if (secure_access)
-		spin_unlock_irqrestore(&chip->secure_access_lock, flags);
-
-	return ret;
+	return pmi8998_fg_write(chip, &reg, addr, 1);
 }
 
 /*
@@ -189,13 +137,11 @@ out:
  */
 
 /**
- * pmi8998_fg_get_capacity() - Get remaining capacity of battery
+ * @brief pmi8998_fg_get_capacity() - Get remaining capacity of battery
  *
- * @chip: Pointer to chip
- * @val: Pointer to store value at
- *
- * Return:
- * %0 - OK
+ * @param chip Pointer to chip
+ * @param val Pointer to store value at
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_get_capacity(struct pmi8998_fg_chip *chip, int *val)
 {
@@ -217,13 +163,11 @@ static int pmi8998_fg_get_capacity(struct pmi8998_fg_chip *chip, int *val)
 }
 
 /**
- * pmi8998_fg_get_temperature() - Get temperature of battery
+ * @brief pmi8998_fg_get_temperature() - Get temperature of battery
  *
- * @chip: Pointer to chip
- * @val: Pointer to store value at
- *
- * Return:
- * %0 - OK
+ * @param chip Pointer to chip
+ * @param val Pointer to store value at
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_get_temperature(struct pmi8998_fg_chip *chip, int *val)
 {
@@ -244,15 +188,12 @@ static int pmi8998_fg_get_temperature(struct pmi8998_fg_chip *chip, int *val)
 
 	return 0;
 }
-
 /**
- * pmi8998_fg_get_current() - Get current being drawn from battery
+ * @brief pmi8998_fg_get_current() - Get current being drawn from battery
  *
- * @chip: Pointer to chip
- * @val: Pointer to store value at
- *
- * Return:
- * %0 - OK
+ * @param chip Pointer to chip
+ * @param val Pointer to store value at
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_get_current(struct pmi8998_fg_chip *chip, int *val)
 {
@@ -280,13 +221,11 @@ static int pmi8998_fg_get_current(struct pmi8998_fg_chip *chip, int *val)
 }
 
 /**
- * pmi8998_fg_get_voltage() - Get voltage of battery
+ * @brief pmi8998_fg_get_voltage() - Get voltage of battery
  *
- * @chip: Pointer to chip
- * @val: Pointer to store value at
- *
- * Return:
- * %0 - OK
+ * @param chip Pointer to chip
+ * @param val Pointer to store value at
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_get_voltage(struct pmi8998_fg_chip *chip, int *val)
 {
@@ -308,15 +247,12 @@ static int pmi8998_fg_get_voltage(struct pmi8998_fg_chip *chip, int *val)
 }
 
 /**
- * pmi8998_fg_get_temp_threshold() - Get configured temperature thresholds
+ * @brief pmi8998_fg_get_temp_threshold() - Get configured temperature thresholds
  *
- * @chip: Pointer to chip
- * @psp: Power supply property of temperature limit
- * @val: Pointer to store value at
- *
- * Return:
- * %0 - OK
- * %-EINVAL - invalid argument
+ * @param chip Pointer to chip
+ * @param psp Power supply property of temperature limit
+ * @param val Pointer to store value at
+ * @return int 0 on success, negative errno on error
  */
 static int pmi8998_fg_get_temp_threshold(struct pmi8998_fg_chip *chip,
 					 enum power_supply_property psp, int *val)
@@ -387,59 +323,58 @@ static int pmi8998_fg_get_property(struct power_supply *psy,
 		if (chip->chg_psy &&
 		    chip->status != POWER_SUPPLY_STATUS_UNKNOWN) {
 			val->intval = chip->status;
-			return 0;
+		} else {
+			/*
+			 * Fall back to capacity and current-based
+			 * status checking
+			 */
+			ret = pmi8998_fg_get_capacity(chip, &temp);
+			if (ret) {
+				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
+				break;
+			}
+			if (temp == 100) {
+				val->intval = POWER_SUPPLY_STATUS_FULL;
+				break;
+			}
 
-		/*
-		 * Fall back to capacity and current-based
-		 * status checking
-		 */
-		ret = pmi8998_fg_get_capacity(chip, &temp);
-		if (ret) {
-			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
-			break;
+			ret = pmi8998_fg_get_current(chip, &temp);
+			if (ret) {
+				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
+				break;
+			}
+			if (temp < 0)
+				val->intval = POWER_SUPPLY_STATUS_CHARGING;
+			else if (temp > 0)
+				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+			else
+				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		}
-
-		if (temp == 100) {
-			val->intval = POWER_SUPPLY_STATUS_FULL;
-			break;
-		}
-
-		ret = pmi8998_fg_get_current(chip, &temp);
-		if (ret) {
-			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
-			break;
-		}
-		if (temp < 0)
-			val->intval = POWER_SUPPLY_STATUS_CHARGING;
-		else if (temp > 0)
-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-		else
-			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		return pmi8998_fg_get_capacity(chip, &val->intval);
+		ret = pmi8998_fg_get_capacity(chip, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		return pmi8998_fg_get_current(chip, &val->intval);
+		ret = pmi8998_fg_get_current(chip, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		return pmi8998_fg_get_voltage(chip, &val->intval);
+		ret = pmi8998_fg_get_voltage(chip, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		return pmi8998_fg_get_temperature(chip, &val->intval);
+		ret = pmi8998_fg_get_temperature(chip, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_TEMP_MIN:
 	case POWER_SUPPLY_PROP_TEMP_MAX:
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
-		return pmi8998_fg_get_temp_threshold(chip, psp, &val->intval);
+		ret = pmi8998_fg_get_temp_threshold(chip, psp, &val->intval);
 		break;
 	default:
 		dev_err(chip->dev, "invalid property: %d\n", psp);
@@ -467,7 +402,7 @@ static int pmi8998_fg_iacs_clear_sequence(struct pmi8998_fg_chip *chip)
 	int ret;
 
 	/* clear the error */
-	ret = pmi8998_fg_update(chip, MEM_INTF_IMA_CFG, BIT(2), BIT(2));
+	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(2), BIT(2));
 	if (ret) {
 		dev_err(chip->dev, "Failed to write IMA_CFG: %d\n", ret);
 		return ret;
@@ -493,11 +428,13 @@ static int pmi8998_fg_iacs_clear_sequence(struct pmi8998_fg_chip *chip)
 		return ret;
 	}
 
-	ret = pmi8998_fg_update(chip, MEM_INTF_IMA_CFG, BIT(2), 0);
-	if (ret)
+	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(2), 0);
+	if (ret) {
 		dev_err(chip->dev, "Failed to write IMA_CFG: %d\n", ret);
+		return ret;
+	}
 
-	return ret;
+	return 0;
 }
 
 static int pmi8998_fg_clear_ima(struct pmi8998_fg_chip *chip, bool check_hw_sts)
@@ -537,8 +474,10 @@ static int pmi8998_fg_clear_ima(struct pmi8998_fg_chip *chip, bool check_hw_sts)
 		}
 	}
 
-	if (exp_sts & IMA_EXP_BITS) {
-		dev_dbg(chip->dev, "IMA exception bits set, exp_sts=%x\n", exp_sts);
+	if (exp_sts & (BIT(0) | BIT(1) | BIT(3) |
+		BIT(4) | BIT(5) | BIT(6) |
+		BIT(7))) {
+		dev_dbg(chip->dev, "IMA exception bit set, exp_sts=%x\n", exp_sts);
 		run_err_clr_seq = true;
 	}
 
@@ -549,25 +488,6 @@ static int pmi8998_fg_clear_ima(struct pmi8998_fg_chip *chip, bool check_hw_sts)
 	}
 
 	return 0;
-}
-
-static int pmi8998_fg_clear_dma(struct pmi8998_fg_chip *chip)
-{
-	u8 dma_status;
-
-	ret = pmi8998_fg_read(chip, &dma_status, MEM_IF_DMA_STS, 1);
-	if (ret < 0) {
-		dev_err(chip->dev, "Failed to read dma_status: %d\n", ret);
-		return ret;
-	}
-
-	error_present = dma_status & (DMA_WRITE_ERROR_BIT | DMA_READ_ERROR_BIT);
-	ret = pmi8998_fg_update(chip, MEM_IF_DMA_CTL, DMA_CLEAR_LOG_BIT,
-				error_present ? DMA_CLEAR_LOG_BIT : 0);
-	if (ret < 0)
-		dev_err(chip->dev, "Failed to write dma_ctl: %d\n", ret);
-
-	return ret;
 }
 
 static irqreturn_t pmi8998_fg_handle_soc_delta(int irq, void *data)
@@ -596,31 +516,30 @@ static int pmi8998_fg_notifier_call(struct notifier_block *nb, unsigned long val
 	union power_supply_propval propval;
 	int ret;
 
-	if (psy != chip->chg_psy)
-		return NOTIFY_OK;
+	if (psy == chip->chg_psy) {
+		ret = power_supply_get_property(psy,
+						POWER_SUPPLY_PROP_STATUS, &propval);
+		if (ret)
+			chip->status = POWER_SUPPLY_STATUS_UNKNOWN;
 
-	ret = power_supply_get_property(psy,
-					POWER_SUPPLY_PROP_STATUS, &propval);
-	if (ret)
-		chip->status = POWER_SUPPLY_STATUS_UNKNOWN;
+		chip->status = propval.intval;
 
-	chip->status = propval.intval;
+		power_supply_changed(chip->batt_psy);
 
-	power_supply_changed(chip->batt_psy);
+		if (chip->status == POWER_SUPPLY_STATUS_UNKNOWN) {
+			/*
+			 * REVISIT: Find better solution or remove current-based
+			 * status checking once checking is properly implemented
+			 * in charger drivers
 
-	if (chip->status == POWER_SUPPLY_STATUS_UNKNOWN) {
-		/*
-		 * REVISIT: Find better solution or remove current-based
-		 * status checking once checking is properly implemented
-		 * in charger drivers
-
-		 * Sometimes it take a while for current to stabilize,
-		 * so signal property change again later to make sure
-		 * current-based status is properly detected.
-		 */
-		cancel_delayed_work_sync(&chip->status_changed_work);
-		schedule_delayed_work(&chip->status_changed_work,
-				      msecs_to_jiffies(1000));
+			 * Sometimes it take a while for current to stabilize,
+			 * so signal property change again later to make sure
+			 * current-based status is properly detected.
+			 */
+			cancel_delayed_work_sync(&chip->status_changed_work);
+			schedule_delayed_work(&chip->status_changed_work,
+					      msecs_to_jiffies(1000));
+		}
 	}
 
 	return NOTIFY_OK;
@@ -632,6 +551,7 @@ static int pmi8998_fg_probe(struct platform_device *pdev)
 	struct pmi8998_fg_chip *chip;
 	const __be32 *prop_addr;
 	int irq;
+	u8 dma_status;
 	bool error_present;
 	int ret;
 
@@ -642,16 +562,17 @@ static int pmi8998_fg_probe(struct platform_device *pdev)
 	chip->dev = &pdev->dev;
 
 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
-	if (IS_ERR(chip->regmap))
-		return dev_err_probe(chip->dev, PTR_ERR(chip->regmap),
-				     "regmap init failed\n");
+	if (!chip->regmap) {
+		dev_err(chip->dev, "Failed to locate the regmap\n");
+		return -ENODEV;
+	}
 
 	/* Get base address */
 	prop_addr = of_get_address(pdev->dev.of_node, 0, NULL, NULL);
-	if (!prop_addr)
-		dev_err_probe(chip->dev, -EINVAL,
-			      "Failed to read SOC base address from dt\n");
-
+	if (!prop_addr) {
+		dev_err(chip->dev, "Failed to read SOC base address from dt\n");
+		return -EINVAL;
+	}
 	chip->base = be32_to_cpu(*prop_addr);
 
 	/*
@@ -660,71 +581,89 @@ static int pmi8998_fg_probe(struct platform_device *pdev)
 	 * that the next transaction starts only after the hw is ready.
 	 * IACS_INTR_SRC_SLCT is BIT(3)
 	 */
-	ret = pmi8998_fg_update(chip, MEM_INTF_IMA_CFG, BIT(3), BIT(3));
-	if (ret)
-		dev_err_probe(chip->dev, ret,
-			      "Failed to configure interrupt sourete: %d\n", ret);
+	ret = pmi8998_fg_masked_write(chip, MEM_INTF_IMA_CFG, BIT(3), BIT(3));
+	if (ret) {
+		dev_err(chip->dev,
+			"Failed to configure interrupt sourete: %d\n", ret);
+		return ret;
+	}
 
 	ret = pmi8998_fg_clear_ima(chip, true);
-	if (ret && ret != -EAGAIN)
-		dev_err_probe(chip->dev, ret,
-			      "Failed to clear IMA exception: %d\n", ret);
+	if (ret && ret != -EAGAIN) {
+		dev_err(chip->dev, "Failed to clear IMA exception: %d\n", ret);
+		return ret;
+	}
 
-	ret = pmi8998_fg_clear_dma(chip);
-	if (ret && ret != -EAGAIN)
-		dev_err_probe(chip->dev, ret,
-			      "Failed to clear DMA exception: %d\n", ret);
+	/* Check and clear DMA errors */
+	ret = pmi8998_fg_read(chip, &dma_status, MEM_IF_DMA_STS, 1);
+	if (ret < 0) {
+		dev_err(chip->dev, "Failed to read dma_status: %d\n", ret);
+		return ret;
+	}
+
+	error_present = dma_status & (BIT(1) | BIT(2));
+	ret = pmi8998_fg_masked_write(chip, MEM_IF_DMA_CTL, BIT(0),
+				      error_present ? BIT(0) : 0);
+	if (ret < 0) {
+		dev_err(chip->dev, "Failed to write dma_ctl: %d\n", ret);
+		return ret;
+	}
 
 	supply_config.drv_data = chip;
 	supply_config.fwnode = dev_fwnode(&pdev->dev);
 
 	chip->batt_psy = devm_power_supply_register(chip->dev,
 						    &batt_psy_desc, &supply_config);
-	if (IS_ERR(chip->batt_psy))
-		return dev_err_probe(&pdev->dev, PTR_ERR(chip->batt_psy,
-				     "Failed to register battery\n");
+	if (IS_ERR(chip->batt_psy)) {
+		if (PTR_ERR(chip->batt_psy) != -EPROBE_DEFER)
+			dev_err(&pdev->dev, "Failed to register battery\n");
+		return PTR_ERR(chip->batt_psy);
+	}
 
 	platform_set_drvdata(pdev, chip);
 
-	/* Get msoc-delta IRQ */
-	irq = of_irq_get_byname(pdev->dev.of_node, "msoc-delta");
-	if (irq < 0)
-		dev_err_probe(&pdev->dev, irq,
-			      "Failed to get irq msoc-delta byname: %d\n", irq);
+	/* Get soc-delta IRQ */
+	irq = of_irq_get_byname(pdev->dev.of_node, "soc-delta");
+	if (irq < 0) {
+		dev_err(&pdev->dev, "Failed to get irq soc-delta byname: %d\n",
+			irq);
+		return irq;
+	}
 
 	ret = devm_request_threaded_irq(chip->dev, irq, NULL,
 					pmi8998_fg_handle_soc_delta,
-					IRQF_ONESHOT, "msoc-delta", chip);
-	if (ret < 0)
-		dev_err_probe(&pdev->dev, ret,
-			      "Failed to request msoc-delta IRQ: %d\n", ret);
-
-	spin_lock_init(&chip->secure_access_lock);
+					IRQF_ONESHOT, "soc-delta", chip);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "Failed to request soc-delta IRQ: %d\n", ret);
+		return ret;
+	}
 
 	/* Optional: Get charger power supply for status checking */
 	chip->chg_psy = power_supply_get_by_reference(of_fwnode_handle(chip->dev->of_node),
 						      "power-supplies");
 	if (IS_ERR(chip->chg_psy)) {
-		dev_warn(chip->dev, "Failed to get optional charger supply: %d\n",
-			 PTR_ERR(chip->chg_psy);
+		ret = PTR_ERR(chip->chg_psy);
+		dev_warn(chip->dev, "Failed to get charger supply: %d\n", ret);
 		chip->chg_psy = NULL;
-		return 0;
 	}
 
-	INIT_DELAYED_WORK(&chip->status_changed_work,
-			  pmi8998_fg_status_changed_worker);
+	if (chip->chg_psy) {
+		INIT_DELAYED_WORK(&chip->status_changed_work,
+				  pmi8998_fg_status_changed_worker);
 
-	chip->nb.notifier_call = pmi8998_fg_notifier_call;
-	ret = power_supply_reg_notifier(&chip->nb);
-	if (ret)
-		dev_err_probe(chip->dev, ret,
-			      "Failed to register notifier: %d\n", ret);
+		chip->nb.notifier_call = pmi8998_fg_notifier_call;
+		ret = power_supply_reg_notifier(&chip->nb);
+		if (ret) {
+			dev_err(chip->dev,
+				"Failed to register notifier: %d\n", ret);
+			return ret;
+		}
+	}
 
 	return 0;
 }
 
 static const struct of_device_id fg_match_id_table[] = {
-	{ .compatible = "qcom,pm660-fg" },
 	{ .compatible = "qcom,pmi8998-fg" },
 	{ /* sentinel */ }
 };
@@ -741,8 +680,7 @@ static struct platform_driver pmi8998_fg_driver = {
 module_platform_driver(pmi8998_fg_driver);
 
 MODULE_AUTHOR("Casey Connolly <casey@connolly.tech>");
-MODULE_AUTHOR("David Heidelberg <david@ixit.cz>");
-MODULE_AUTHOR("Joel Selvaraj <foss@joelselvaraj.com>");
+MODULE_AUTHOR("Joel Selvaraj <jo@jsfamily.in>");
 MODULE_AUTHOR("Yassine Oudjana <y.oudjana@protonmail.com>");
 MODULE_DESCRIPTION("Qualcomm PMI8998 Fuel Gauge Driver");
 MODULE_LICENSE("GPL");
